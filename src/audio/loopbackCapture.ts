@@ -1,3 +1,4 @@
+import { AudioSourceMode } from '../../shared/types';
 import {
   computeRms,
   downsampleTo16k,
@@ -6,6 +7,8 @@ import {
 } from './wavEncoder';
 
 export interface LoopbackCaptureCallbacks {
+  audioSource?: AudioSourceMode;
+  micDeviceId?: string;
   onPcmFrame?: (pcm16: Int16Array) => void;
   onSpeechSegment?: (wavBlob: Blob) => void;
   onLevel?: (rms: number) => void;
@@ -13,10 +16,30 @@ export interface LoopbackCaptureCallbacks {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
-const VAD_RMS_THRESHOLD = 0.012;
+const VAD_RMS_THRESHOLD = 0.003;
 const SILENCE_FLUSH_MS = 650;
 const MAX_SEGMENT_MS = 6000;
 const MIN_SEGMENT_SAMPLES = TARGET_SAMPLE_RATE * 0.45; // 450ms minimum speech
+
+function mixToMono(buffer: AudioBuffer): Float32Array {
+  const channels = buffer.numberOfChannels;
+  const length = buffer.length;
+  if (channels <= 1) {
+    return buffer.getChannelData(0);
+  }
+  const mixed = new Float32Array(length);
+  for (let ch = 0; ch < channels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      mixed[i] += data[i];
+    }
+  }
+  const inv = 1 / channels;
+  for (let i = 0; i < length; i++) {
+    mixed[i] *= inv;
+  }
+  return mixed;
+}
 
 export class LoopbackAudioCapture {
   private stream: MediaStream | null = null;
@@ -34,28 +57,46 @@ export class LoopbackAudioCapture {
     if (this.running) return;
 
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: true,
-      });
+      let captureStream: MediaStream;
 
-      // Discard video track immediately; we only need WASAPI loopback audio
-      for (const videoTrack of displayStream.getVideoTracks()) {
-        videoTrack.stop();
-        displayStream.removeTrack(videoTrack);
+      if (callbacks.audioSource === 'mic') {
+        captureStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            deviceId:
+              callbacks.micDeviceId && callbacks.micDeviceId !== 'default'
+                ? { exact: callbacks.micDeviceId }
+                : undefined,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+          video: false,
+        });
+      } else {
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+
+        // Discard video track immediately; we only need WASAPI loopback audio
+        for (const videoTrack of displayStream.getVideoTracks()) {
+          videoTrack.stop();
+          displayStream.removeTrack(videoTrack);
+        }
+        captureStream = displayStream;
       }
 
-      const audioTracks = displayStream.getAudioTracks();
+      const audioTracks = captureStream.getAudioTracks();
       if (audioTracks.length === 0) {
         throw new Error(
-          'No system audio track available. Ensure Windows audio output is active.'
+          'No audio track available. If using Bluetooth Hands-Free, switch output to Stereo or select Microphone/Stereo Mix in Settings.'
         );
       }
 
-      this.stream = displayStream;
+      this.stream = captureStream;
       this.audioCtx = new AudioContext();
-      this.source = this.audioCtx.createMediaStreamSource(displayStream);
-      this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
+      this.source = this.audioCtx.createMediaStreamSource(captureStream);
+      this.processor = this.audioCtx.createScriptProcessor(4096, 2, 1);
 
       const inputRate = this.audioCtx.sampleRate;
       const frameDurationMs = (4096 / inputRate) * 1000;
@@ -63,7 +104,7 @@ export class LoopbackAudioCapture {
       this.processor.onaudioprocess = (event) => {
         if (!this.running) return;
 
-        const input = event.inputBuffer.getChannelData(0);
+        const input = mixToMono(event.inputBuffer);
         const rms = computeRms(input);
         callbacks.onLevel?.(rms);
 
@@ -80,8 +121,6 @@ export class LoopbackAudioCapture {
       };
 
       this.source.connect(this.processor);
-      // Connect to destination with zero gain? ScriptProcessor needs destination connection in Chromium,
-      // but we mute output via GainNode(0) to prevent echo.
       const silentGain = this.audioCtx.createGain();
       silentGain.gain.value = 0;
       this.processor.connect(silentGain);

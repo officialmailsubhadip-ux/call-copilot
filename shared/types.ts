@@ -2,6 +2,7 @@ export type ReplyMode = 'short' | 'casual' | 'polite' | 'custom';
 export type SttProvider = 'deepgram' | 'groq';
 export type LlmProvider = 'gemini' | 'claude';
 export type MaxLengthOption = 'short' | 'standard' | 'detailed';
+export type AudioSourceMode = 'loopback' | 'mic';
 
 export interface HotkeyConfig {
   toggleOverlay: string;
@@ -30,6 +31,8 @@ export interface AppSettings extends ApiKeys {
   maxLength: MaxLengthOption;
   customInstruction: string;
   resumeContext: string; // User's CV / Resume / Job profile context
+  audioSource: AudioSourceMode;
+  micDeviceId: string;
   opacity: number;
   hotkeys: HotkeyConfig;
 }
@@ -46,6 +49,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxLength: 'standard',
   customInstruction: '',
   resumeContext: '',
+  audioSource: 'loopback',
+  micDeviceId: 'default',
   opacity: 0.92,
   hotkeys: {
     toggleOverlay: 'CommandOrControl+Shift+H',
@@ -71,6 +76,7 @@ export interface TranscriptEntry {
   id: string;
   originalText: string;
   translatedText: string;
+  suggestedReply?: string;
   detectedLanguage?: string;
   timestamp: number;
 }

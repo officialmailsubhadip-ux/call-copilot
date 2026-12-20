@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Save, ShieldCheck, Upload, FileText, CheckCircle2 } from 'lucide-react';
 import {
   AppSettings,
+  AudioSourceMode,
   LlmProvider,
   MaxLengthOption,
   ReplyMode,
@@ -46,7 +47,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   });
   const [saving, setSaving] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    navigator.mediaDevices
+      ?.enumerateDevices()
+      .then((devices) => {
+        setAudioInputs(devices.filter((d) => d.kind === 'audioinput'));
+      })
+      .catch(() => {});
+  }, []);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -128,6 +139,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 ))}
               </select>
             </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="space-y-1">
+              <span className="text-slate-400">Audio Capture Source</span>
+              <select
+                value={draft.audioSource}
+                onChange={(e) =>
+                  setDraft({ ...draft, audioSource: e.target.value as AudioSourceMode })
+                }
+                className="w-full rounded bg-slate-800 px-2 py-1.5 text-slate-100 border border-slate-700"
+              >
+                <option value="loopback">System Audio (WASAPI Loopback)</option>
+                <option value="mic">Microphone / Stereo Mix</option>
+              </select>
+            </label>
+            {draft.audioSource === 'mic' && (
+              <label className="space-y-1">
+                <span className="text-slate-400">Input Device</span>
+                <select
+                  value={draft.micDeviceId}
+                  onChange={(e) => setDraft({ ...draft, micDeviceId: e.target.value })}
+                  className="w-full rounded bg-slate-800 px-2 py-1.5 text-slate-100 border border-slate-700"
+                >
+                  <option value="default">Default Input Device</option>
+                  {audioInputs.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label || `Audio Input (${d.deviceId.slice(0, 6)})`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2">

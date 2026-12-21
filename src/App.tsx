@@ -46,6 +46,7 @@ export const App: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [summaryText, setSummaryText] = useState<string | null>(null);
   const [isSummarizing, setIsSummarizing] = useState(false);
+  const [autoReply, setAutoReply] = useState(true);
 
   const captureRef = useRef<LoopbackAudioCapture | null>(null);
   const deepgramRef = useRef<DeepgramStreamClient | null>(null);
@@ -53,10 +54,15 @@ export const App: React.FC = () => {
   const transcriptRef = useRef<TranscriptEntry[]>(transcript);
   const replyRef = useRef<string>(suggestedReply);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const replyDebounceRef = useRef<number | null>(null);
+  const lastReplyAtRef = useRef<number>(0);
+  const rateLimitUntilRef = useRef<number>(0);
+  const autoReplyRef = useRef<boolean>(autoReply);
 
   settingsRef.current = settings;
   transcriptRef.current = transcript;
   replyRef.current = suggestedReply;
+  autoReplyRef.current = autoReply;
 
   useEffect(() => {
     window.electronAPI?.getSettings().then((loaded) => {
@@ -69,9 +75,15 @@ export const App: React.FC = () => {
   }, [transcript, interimText, isGeneratingReply]);
 
   const triggerReplyGeneration = useCallback(
-    async (entries: TranscriptEntry[], activeSettings: AppSettings) => {
+    async (entries: TranscriptEntry[], activeSettings: AppSettings, force = false) => {
       if (entries.length === 0) return;
+      const now = Date.now();
+      if (!force && now < rateLimitUntilRef.current) {
+        return;
+      }
+
       setIsGeneratingReply(true);
+      lastReplyAtRef.current = now;
       try {
         const reply = await generateSuggestedReply(entries, activeSettings);
         if (reply) {
@@ -84,7 +96,13 @@ export const App: React.FC = () => {
           );
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to generate reply');
+        const msg = err instanceof Error ? err.message : 'Failed to generate reply';
+        if (msg.includes('429')) {
+          rateLimitUntilRef.current = Date.now() + 15000;
+          setErrorMsg('API rate limit reached — pausing auto-replies for 15s (click Answer Now anytime).');
+        } else {
+          setErrorMsg(msg);
+        }
       } finally {
         setIsGeneratingReply(false);
       }
@@ -92,18 +110,44 @@ export const App: React.FC = () => {
     []
   );
 
+  const scheduleAutoReply = useCallback(() => {
+    if (!autoReplyRef.current) return;
+    if (replyDebounceRef.current !== null) {
+      window.clearTimeout(replyDebounceRef.current);
+    }
+
+    const elapsed = Date.now() - lastReplyAtRef.current;
+    const minCooldownMs = 8000;
+    const waitMs = Math.max(2500, minCooldownMs - elapsed);
+
+    replyDebounceRef.current = window.setTimeout(() => {
+      replyDebounceRef.current = null;
+      if (autoReplyRef.current && transcriptRef.current.length > 0) {
+        void triggerReplyGeneration(transcriptRef.current, settingsRef.current, false);
+      }
+    }, waitMs);
+  }, [triggerReplyGeneration]);
+
   const handleFinalUtterance = useCallback(
     async (originalText: string, detectedLanguage?: string) => {
       const currentSettings = settingsRef.current;
       let translatedText = originalText;
-      try {
-        translatedText = await translateUtterance(
-          originalText,
-          detectedLanguage,
-          currentSettings
-        );
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Translation failed');
+      if (Date.now() >= rateLimitUntilRef.current) {
+        try {
+          translatedText = await translateUtterance(
+            originalText,
+            detectedLanguage,
+            currentSettings
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Translation failed';
+          if (msg.includes('429')) {
+            rateLimitUntilRef.current = Date.now() + 15000;
+            setErrorMsg('Rate limit reached — showing live transcript without translation for 15s.');
+          } else {
+            setErrorMsg(msg);
+          }
+        }
       }
 
       const entry: TranscriptEntry = {
@@ -114,11 +158,11 @@ export const App: React.FC = () => {
         timestamp: Date.now(),
       };
 
-      const nextTranscript = [...transcriptRef.current.slice(-30), entry];
+      const nextTranscript = [...transcriptRef.current.slice(-60), entry];
       setTranscript(nextTranscript);
-      await triggerReplyGeneration(nextTranscript, currentSettings);
+      scheduleAutoReply();
     },
-    [triggerReplyGeneration]
+    [scheduleAutoReply]
   );
 
   const startListening = async () => {
@@ -190,6 +234,10 @@ export const App: React.FC = () => {
   };
 
   const stopListening = async () => {
+    if (replyDebounceRef.current !== null) {
+      window.clearTimeout(replyDebounceRef.current);
+      replyDebounceRef.current = null;
+    }
     deepgramRef.current?.close();
     deepgramRef.current = null;
     await captureRef.current?.stop();
@@ -530,9 +578,23 @@ export const App: React.FC = () => {
               </button>
             ))}
           </div>
-          <span className="text-[10px] text-slate-400">
-            Reply in {settings.replyLanguage}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoReply((prev) => !prev)}
+              title="Toggle Auto-Reply vs Manual (recommended for 5-10 min long questions)"
+              className={`rounded px-1.5 py-0.5 text-[10px] font-medium border transition ${
+                autoReply
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              {autoReply ? 'Auto Reply' : 'Manual Reply'}
+            </button>
+            <span className="text-[10px] text-slate-400">
+              {settings.replyLanguage}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2">
@@ -547,12 +609,13 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => void triggerReplyGeneration(transcript, settings)}
+            onClick={() => void triggerReplyGeneration(transcript, settings, true)}
             disabled={isGeneratingReply || transcript.length === 0}
-            title="Regenerate Latest (Ctrl+Shift+R)"
-            className="rounded bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+            title="Answer Now / Regenerate (Ctrl+Shift+R)"
+            className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isGeneratingReply ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3 w-3 ${isGeneratingReply ? 'animate-spin' : ''}`} />
+            Answer
           </button>
 
           <button

@@ -17,9 +17,9 @@ export interface LoopbackCaptureCallbacks {
 
 const TARGET_SAMPLE_RATE = 16000;
 const VAD_RMS_THRESHOLD = 0.003;
-const SILENCE_FLUSH_MS = 650;
-const MAX_SEGMENT_MS = 6000;
-const MIN_SEGMENT_SAMPLES = TARGET_SAMPLE_RATE * 0.45; // 450ms minimum speech
+const SILENCE_FLUSH_MS = 900;
+const MAX_SEGMENT_MS = 15000;
+const MIN_SEGMENT_SAMPLES = TARGET_SAMPLE_RATE * 0.5; // 500ms minimum speech
 
 function mixToMono(buffer: AudioBuffer): Float32Array {
   const channels = buffer.numberOfChannels;

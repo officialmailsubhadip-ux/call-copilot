@@ -16,6 +16,8 @@ export interface DeepgramClientOptions {
 export class DeepgramStreamClient {
   private ws: WebSocket | null = null;
   private keepAliveTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private shouldReconnect = false;
   private readonly options: DeepgramClientOptions;
 
   constructor(options: DeepgramClientOptions) {
@@ -23,6 +25,11 @@ export class DeepgramStreamClient {
   }
 
   connect(): void {
+    this.shouldReconnect = true;
+    this.openSocket();
+  }
+
+  private openSocket(): void {
     const { apiKey, sourceLanguage } = this.options;
     if (!apiKey) {
       this.options.onError?.(new Error('Deepgram API key is missing.'));
@@ -36,7 +43,7 @@ export class DeepgramStreamClient {
       sample_rate: '16000',
       channels: '1',
       interim_results: 'true',
-      endpointing: '400',
+      endpointing: '600',
       smart_format: 'true',
     });
 
@@ -55,6 +62,7 @@ export class DeepgramStreamClient {
 
     this.ws.onopen = () => {
       this.options.onStatusChange?.('connected');
+      this.clearKeepAlive();
       this.keepAliveTimer = window.setInterval(() => {
         if (this.ws?.readyState === WebSocket.OPEN) {
           this.ws.send(JSON.stringify({ type: 'KeepAlive' }));
@@ -88,13 +96,18 @@ export class DeepgramStreamClient {
     this.ws.onerror = () => {
       this.options.onStatusChange?.('error');
       this.options.onError?.(
-        new Error('Deepgram WebSocket error. Check your API key and network.')
+        new Error('Deepgram connection hiccup. Reconnecting automatically...')
       );
     };
 
     this.ws.onclose = () => {
       this.clearKeepAlive();
       this.options.onStatusChange?.('closed');
+      if (this.shouldReconnect) {
+        this.reconnectTimer = window.setTimeout(() => {
+          if (this.shouldReconnect) this.openSocket();
+        }, 1500);
+      }
     };
   }
 
@@ -105,6 +118,11 @@ export class DeepgramStreamClient {
   }
 
   close(): void {
+    this.shouldReconnect = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.clearKeepAlive();
     if (this.ws) {
       if (this.ws.readyState === WebSocket.OPEN) {

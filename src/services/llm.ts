@@ -20,7 +20,7 @@ export function buildReplyUserPrompt(
   transcript: TranscriptEntry[],
   settings: Pick<AppSettings, 'replyMode' | 'replyLanguage' | 'maxLength' | 'customInstruction' | 'resumeContext'>
 ): string {
-  const recent = transcript.slice(-10);
+  const recent = transcript.slice(-40);
   const transcriptBlock = recent
     .map((entry) => {
       const line = entry.translatedText || entry.originalText;
@@ -226,6 +226,14 @@ export async function translateUtterance(
 ): Promise<string> {
   if (!text.trim()) return '';
   if (isSameLanguage(detectedLanguage, settings.targetLanguage)) {
+    return text;
+  }
+  // If target is English and text is already plain Latin/ASCII, skip redundant LLM translation call
+  if (
+    !detectedLanguage &&
+    settings.targetLanguage.trim().toLowerCase() === 'english' &&
+    /^[\x00-\x7F\u2000-\u206F]+$/.test(text)
+  ) {
     return text;
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "call-copilot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stealth AI call assistant overlay with live transcription, translation, and human-sounding reply suggestions",
   "main": "dist-electron/electron/main.js",
   "author": "CallCopilot",
